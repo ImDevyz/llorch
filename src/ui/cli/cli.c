@@ -21,29 +21,27 @@ extern cfg config;
 sc help(char* nil1, char* nil2) {
     (void)nil1; (void)nil2;
     printf("To write a command use '/[command] [arguments]'\n");
-    printf("- help              List of commands\n");
-    printf("- load <path>       Start llama-server\n");
-    printf("- mkchat <name>     Create chat\n");
-    printf("- rmchat <name>     Delete chat\n");
-    printf("- open <name>       Open chat\n");
-    printf("- exit              Quit\n");
-    printf("\nKeys:\n");
-    printf("  Shift/Alt+Enter   New line\n");
-    printf("  Ctrl+C            Stop generation\n");
-    printf("  Ctrl+T 0..3       Reasoning: off/low/medium/high\n");
-    printf("  Ctrl+T Ctrl+T     Show/hide reasoning\n");
+    printf("- help                              List of commands\n");
+    printf("- load <path>                       Start llama-server\n");
+    printf("- mkchat <name>                     Create chat\n");
+    printf("- rmchat <name>                     Delete chat\n");
+    printf("- open <name>                       Open chat\n");
+    printf("- exit                              Quit\n");
+    printf("- think <off/low/medium/high>       Reasoning control\n");
     return OK;
 }
 
 const struct cmd cmds[] = {
     {"help", help, NULL, NULL},
-    {"load", load_model, "Models", ".gguf"},
+    {"load", load_model, config.models_dir, ".gguf"},
     {"mkchat", mkchat, NULL, NULL},
-    {"rmchat", rmchat, "Chats", ".jsonl"},
-    {"open", chopen, "Chats", ".jsonl"},
-    {"renchat", renchat, "Chats", ".jsonl"},
+    {"rmchat", rmchat, config.chats_dir, ".jsonl"},
+    {"open", chopen, config.chats_dir, ".jsonl"},
+    {"renchat", renchat, config.chats_dir, ".jsonl"},
     {"addmodel", addmodel, NULL, NULL},
     {"exit", pexit, NULL, NULL},
+    {"sysprompt", sysprompt, NULL, NULL},
+    {"think", think, NULL, NULL},
     {NULL, NULL, NULL, NULL}
 };
 
@@ -62,7 +60,7 @@ sc hcomm(char *buf) {
     char *cmd = buf + 1;
     char *a1 = strchr(cmd, ' ');
     if (a1) *a1++ = '\0';
-    char *a2 = a1 ? strchr(a1, ' ') : NULL;
+    char *a2 = (a1 && strcmp(cmd, "sysprompt") != 0) ? strchr(a1, ' ') : NULL;
     if (a2) *a2++ = '\0';
 
     sc code;
@@ -78,9 +76,9 @@ sc hcomm(char *buf) {
 }
 
 void ui_start() {
+    printf("\033[2J\033[H");
     completion_set();
     using_history();
-    system("clear");
     char* hello = {
         "\033[1;38;5;183m"
         "                                               ╭─────────────────────────────────────────────────────╮\n"
@@ -94,7 +92,6 @@ void ui_start() {
         "                                               ╰─────────────────────────────────────────────────────╯"
     };
     printf("%s" COLOR_RESET, hello);
-    sysmsg("\n\nport = %d\nn_ctx = %d\nreserve = %d\nmodels_dir = %s\nchats_dir = %s\nserver_flags = %s\nflags_count = %d", config.port, config.n_ctx, config.reserve, config.models_dir, config.chats_dir, config.server_flags, config.flags_count);
 
     while (1) {
         printf("\n");

@@ -33,10 +33,7 @@ static char *llgen(const char *text, int state) {
                 if (strlen(cmds[k].name) == clen &&
                     !strncmp(rl_line_buffer + 1, cmds[k].name, clen) &&
                     cmds[k].dir) {
-                    char base[4096], dir[4096];
-                    resolve("~/.local/share/llorch", base, sizeof(base));
-                    snprintf(dir, sizeof(dir), "%s/%s", base, cmds[k].dir);
-                    d = opendir(dir);
+                    d = opendir(cmds[k].dir);
                     ext = cmds[k].ext;
                     break;
                 }
@@ -74,10 +71,13 @@ static void kbd_off(void) {
 }
 
 void completion_set() {
+    rl_initialize();
+
     rl_completion_entry_function   = llgen;
     rl_basic_word_break_characters = " \t\n";
 
     printf("\x1b[>1u");
+    fflush(stdout);
     atexit(kbd_off);
     rl_bind_keyseq("\\e[13;2u", rl_nl);
     rl_bind_keyseq("\\e\r",     rl_nl);
