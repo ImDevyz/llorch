@@ -1,6 +1,6 @@
 #include "ui.h"
 #include "cli.h"
-#include "mdflow.h"
+#include "mdflow/mdflow.h"
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include <string.h>
@@ -10,7 +10,6 @@
 #include <stdarg.h>
 
 extern char *ChatName;
-extern char *ToolName;
 extern char *ModelName;
 extern struct json_object *messages;
 static mdflow_t *mf = NULL;
@@ -53,7 +52,7 @@ void print_flush(void) {
 void print_chat() {
     int count = json_object_array_length(messages);
     printf("\033[2J\033[H");
-    sysmsg("Chat with %s on %s", ModelName, ChatName);
+    sysmsg("Chat with %s on %s\n", ModelName, ChatName);
     for (int i = 0; i < count; i++) {
         json_object *item = json_object_array_get_idx(messages, i);
 
@@ -65,13 +64,32 @@ void print_chat() {
         const char *content = json_object_get_string(jcontent);
         if (!role || !content) continue;
 
-        print_box();
         if (strcmp(role, "user") == 0) {
+            print_box();
             printf(COLOR_USER "\n[%s] You:\n" COLOR_RESET, ChatName);
         } else if (strcmp(role, "assistant") == 0) {
+            print_box();
             printf(COLOR_MODEL "\n[%s] %s:\n" COLOR_RESET, ChatName, ModelName);
-        } else {
-            printf(COLOR_SYSHDR "\n[%s] llorch:\n" COLOR_RESET, ToolName);
+        } else if (strcmp(role, "tool") == 0) {
+            json_object *jmeta = NULL;
+            json_object_object_get_ex(item, "meta", &jmeta);
+    
+            const char *tool_name = "?";
+            const char *tool_args = "{}";
+    
+            if (jmeta) {
+                json_object *jtool = NULL, *jargs = NULL;
+                json_object_object_get_ex(jmeta, "tool", &jtool);
+                json_object_object_get_ex(jmeta, "args", &jargs);
+                tool_name = jtool ? json_object_get_string(jtool) : "?";
+                tool_args = jargs ? json_object_to_json_string_ext(jargs, JSON_C_TO_STRING_NOSLASHESCAPE) : "{}";
+            }
+            printf(COLOR_SYSMSG "[%s] %s" COLOR_RESET, tool_name, tool_args);
+    
+            int lines = 0;
+            for (const char *p = content; *p; p++) if (*p == '\n') lines++;
+            printf(COLOR_THINK " → %d lines\n" COLOR_RESET, lines + 1);
+            continue;
         }
         print_flush();
         mf = mdflow_open(0, &mdfcfg, out_cb, NULL);

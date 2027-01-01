@@ -1,12 +1,13 @@
+#pragma once
 #include <stdint.h>
 #include <json-c/json.h>
 #include <stdbool.h>
 
-enum tool_t {
+typedef enum tool_perm {
     PERM_VIEW = 1 << 0,
     PERM_INTERACT = 1 << 1,
     PERM_DELEGATE = 1 << 2,
-};
+} tool_perm;
 
 #define MODE_CHAT 0
 #define MODE_VIEW (PERM_VIEW)
@@ -22,10 +23,10 @@ struct tool_param {
     bool required;
 };
 
-struct tool_def {
+struct tool_t {
     const char *name;
     const char *description;
-    enum tool_t perm;
+    enum tool_perm perm;
     char *(*fn)(struct json_object *args);
     struct tool_param params[6];
 };

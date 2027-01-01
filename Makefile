@@ -7,13 +7,23 @@ LDFLAGS = -lcurl -ljson-c
 UI ?= cli
 
 ifeq ($(UI), cli)
-    LDFLAGS += -lreadline
-	SRCS = $(wildcard src/*.c) $(wildcard src/ui/$(UI)/*.c) $(wildcard src/ui/$(UI)/mdflow/*.c)
-	CFLAGS += -Isrc/ui/$(UI)/mdflow -DMD4C_STREAMING
+  LDFLAGS += -lreadline
+  SRCS = $(wildcard src/main.c) \
+	       $(wildcard src/core/*.c) \
+           $(wildcard src/core/state/*.c) \
+           $(wildcard src/core/agent/*.c) \
+           $(wildcard src/ui/*.c) \
+           $(wildcard src/ui/mdflow/*.c)
+  CFLAGS += -Isrc/ui/mdflow -DMD4C_STREAMING
 else
-	SRCS = $(wildcard src/*.c) $(wildcard src/ui/$(UI)/*.c)
+  SRCS = $(wildcard src/main.c) \
+           $(wildcard src/core/*.c) \
+           $(wildcard src/core/state/*.c) \
+           $(wildcard src/core/agent/*.c) \
+           $(wildcard src/ui/*.c)
 endif
-OBJS = $(SRCS:src/%.c=$(BUILD)/%.o)
+
+OBJS = $(patsubst src/%.c,$(BUILD)/%.o,$(SRCS))
 DEPS = $(OBJS:.o=.d)
 
 all: $(TARGET)
@@ -25,16 +35,9 @@ $(BUILD)/%.o: src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/test_tools: tests/test_tools.c $(BUILD)/tools.o $(BUILD)/config.o
-	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) -o $@ tests/test_tools.c $(BUILD)/tools.o $(BUILD)/config.o $(LDFLAGS)
-
-test: $(BUILD)/test_tools
-	./$(BUILD)/test_tools
-
 clean:
-	rm -rf $(BUILD) $(TARGET)
+	rm -rf $(BUILD)
+
+.PHONY: all clean test
 
 -include $(DEPS)
-
-.PHONY: all clean test $(TARGET)

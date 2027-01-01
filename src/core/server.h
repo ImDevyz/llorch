@@ -1,12 +1,12 @@
 #pragma once
 #include <json-c/json.h>
 #include <sys/types.h>
-#include "ui.h"
+#include "utils.h"
 
 extern pid_t server_pid;
 extern struct json_object* messages;
 
-sc load_model(char* path, char* arg2);
+sc load_model(char* args);
 void server_stop();
 sc hchat(char* text);
 void chat_append(const char* role, const char* content);

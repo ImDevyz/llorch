@@ -1,8 +1,9 @@
 #include "server.h"
-#include "commands.h"
-#include "ui.h"
+#include "utils.h"
 #include "config.h"
-#include "tools.h"
+#include "agent/tools.h"
+#include "state/chats.h"
+#include "ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,7 +24,6 @@ static volatile sig_atomic_t gen_abort = 0;
 
 extern char *ModelName;
 extern char *ChatName;
-extern char *ToolName;
 extern cfg config;
 
 static void on_sigint(int s) {
@@ -220,13 +220,16 @@ void server_stop(void) {
     server_pid = -1;
 }
 
-sc load_model(char *path, char* nil) {
-    (void)nil;
+sc load_model(char* args) {
     server_stop();
-    if (!path || !*path) {
-        syserr("[ERR]: Invalid arguments. Type /help if you have troubles\n");
+    if (!args || !*args) {
+        syserr("[ERR]: Usage: /load <model name>\n");
         return ERR;
     }
+
+    char *path = args;
+    char *space = strchr(args, ' ');
+    if (space) *space = '\0';
 
     char rpath[4096];
     if (path[0] == '~') {
@@ -404,12 +407,12 @@ static CURLcode chat_perform(struct json_object *root, struct Stream *state) {
 sc hchat(char *text) {
     if (server_pid <= 0 && !config.server_url_explicit &&
         strncmp(config.server_url, "http://127.0.0.1:", 17) == 0) {
-        sysmsg("[WARN]: Server isn't running. Use /load <ModelName>\n");
+        sysmsg("[WRN]: Server isn't running. Use /load <ModelName>\n");
         return ERR;
     }
 
     if (messages == NULL) {
-        chopen("NewChat", NULL);
+        chopen("NewChat");
         if (messages == NULL) messages = json_object_new_array();
     }
 
@@ -443,13 +446,13 @@ sc hchat(char *text) {
                 for (int k = 0; k < state.ncalls; k++) {
                     struct ToolCallAcc *c = &state.calls[k];
                     if (!c->id || !*c->id) {
-                        sysmsg("[WARN]: Skipping tool call with empty ID\n");
+                        sysmsg("[WRN]: Skipping tool call with empty ID\n");
                         continue;
                     }
                     const char *name = c->name && c->name[0] ? c->name : "?";
                     char *result;
                     if (k < tool_limit) {
-                        sysmsg("\n├─ ⚙ [%s] %s\n", name, c->args && c->args[0] ? c->args : "{}");
+                        sysmsg("\n── ⚙ [%s] %s\n", name, c->args && c->args[0] ? c->args : "{}");
                         result = tool_execute(name, c->args);
                     } else {
                         result = strdup("[ERR]: Too many tool calls in one turn, rest skipped");
@@ -460,6 +463,17 @@ sc hchat(char *text) {
                     json_object_object_add(tmsg, "tool_call_id", json_object_new_string(c->id && c->id[0] ? c->id : ""));
                     json_object_object_add(tmsg, "name", json_object_new_string(name));
                     json_object_object_add(tmsg, "content", json_object_new_string(result ? result : "[ERR]: Out of memory"));
+                    
+                    json_object *meta = json_object_new_object();
+                    json_object *jargs = json_tokener_parse(c->args && c->args[0] ? c->args : "{}");
+                    if (!jargs || !json_object_is_type(jargs, json_type_object)) {
+                        json_object_put(jargs);
+                        jargs = json_object_new_string(c->args && c->args[0] ? c->args : "{}");
+                    }
+                    json_object_object_add(meta, "args", jargs);
+                    json_object_object_add(meta, "tool", json_object_new_string(name));
+                    json_object_object_add(tmsg, "meta", meta);
+
                     free(result);
                     chat_append_msg(tmsg);
                 }

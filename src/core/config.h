@@ -1,7 +1,9 @@
 #pragma once
 #include <stdbool.h>
+#include "sandbox.h"
 
 typedef struct {
+    char cfgdir[4096];
     char models_dir[4096];
     char chats_dir[4096];
     char* server_url;
@@ -21,6 +23,9 @@ typedef struct {
     int   tool_search_max_files;
     char** tool_deny;
     int   deny_count;
+
+    int default_rules_count;
+    sb_rules_t default_rules;
 } cfg;
 
 bool cfgload(void);

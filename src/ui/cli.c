@@ -1,77 +1,70 @@
 #include "ui.h"
+#include "cli.h"
+#include "completion.h"
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <dirent.h>
 #include <readline/readline.h>
 #include <readline/history.h>
-#include "commands.h"
-#include "server.h"
-#include "completion.h"
-#include "cli.h"
-#include "config.h"
+#include "../core/server.h"
+#include "../core/config.h"
+#include "../core/state/chats.h"
+#include "../core/state/models.h"
+#include "../core/utils.h"
+#include "../core/agent/sandbox.h"
 
 extern char *ModelName;
 extern char *ChatName;
-extern char *ToolName;
 extern cfg config;
 
-sc help(char* nil1, char* nil2) {
-    (void)nil1; (void)nil2;
-    printf("To write a command use '/[command] [arguments]'\n");
-    printf("- help                              List of commands\n");
-    printf("- load <path>                       Start llama-server\n");
-    printf("- mkchat <name>                     Create chat\n");
-    printf("- rmchat <name>                     Delete chat\n");
-    printf("- open <name>                       Open chat\n");
-    printf("- exit                              Quit\n");
-    printf("- think <off/low/medium/high>       Reasoning control\n");
+sc help(char *args) {
+    (void)args;
+    printf("To write a command use '/[command] [args]'\n");
+    for (int i = 0; cmds[i].name; i++)
+        printf("- /%s %s\n", cmds[i].name, cmds[i].help);
     return OK;
 }
 
 const struct cmd cmds[] = {
-    {"help", help, NULL, NULL},
-    {"load", load_model, config.models_dir, ".gguf"},
-    {"mkchat", mkchat, NULL, NULL},
-    {"rmchat", rmchat, config.chats_dir, ".jsonl"},
-    {"open", chopen, config.chats_dir, ".jsonl"},
-    {"renchat", renchat, config.chats_dir, ".jsonl"},
-    {"addmodel", addmodel, NULL, NULL},
-    {"exit", pexit, NULL, NULL},
-    {"sysprompt", sysprompt, NULL, NULL},
-    {"think", think, NULL, NULL},
-    {NULL, NULL, NULL, NULL}
+    {"help",      help,       "List of commands",                    NULL, NULL},
+    {"load",      load_model, "<path> Start server",                 config.models_dir, ".gguf"},
+    {"mkchat",    mkchat,     "<name> Create chat",                  NULL, NULL},
+    {"rmchat",    rmchat,     "<name> Delete chat",                  config.chats_dir, ".jsonl"},
+    {"open",      chopen,     "<name> Open chat",                    config.chats_dir, ".jsonl"},
+    {"renchat",   renchat,    "<old> <new> Rename chat",             config.chats_dir, ".jsonl"},
+    {"addmodel",  addmodel,   "<path> <name> Add model",             NULL, NULL},
+    {"exit",      pexit,      "Quit",                                NULL, NULL},
+    {"sysprompt", sysprompt,  "<text> Set system prompt",            NULL, NULL},
+    {"think",     think,      "<off|low|medium|xhigh>",              NULL, NULL},
+    {"sandbox",   sandbox,    "<allow|block> <view|interact> <path>",NULL, NULL},
+    {NULL, NULL, NULL, NULL, NULL}
 };
 
 void print_box() {
     printf("\n");
     struct winsize w;
     if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) == 0) {
-        for (int i = 0; i < w.ws_col; i++) printf(COLOR_THINK "─" COLOR_RESET);
+        for (int i = 0; i < w.ws_col; i++) printf(COLOR_THINK "\xe2\x94\x80" COLOR_RESET);
     }
 }
 
 sc hcomm(char *buf) {
-    print_box();
-    printf(COLOR_SYSTEM "\n[%s] llorch:\n" COLOR_RESET, ToolName);
-
     char *cmd = buf + 1;
-    char *a1 = strchr(cmd, ' ');
-    if (a1) *a1++ = '\0';
-    char *a2 = (a1 && strcmp(cmd, "sysprompt") != 0) ? strchr(a1, ' ') : NULL;
-    if (a2) *a2++ = '\0';
-
-    sc code;
-    for (int i = 0; cmds[i].name; i++) {
-        if (!strcmp(cmd, cmds[i].name)) {
-            code = cmds[i].handler(a1, a2);
-            return code;
-        }
+    char *args = strchr(cmd, ' ');
+    if (args) {
+        *args++ = '\0';
+    } else {
+        args = NULL;
     }
 
-    printf("Undefined command\n");
+    for (int i = 0; cmds[i].name; i++) {
+        if (!strcmp(cmd, cmds[i].name))
+            return cmds[i].handler(args);
+    }
+
+    syserr("Undefined command\n");
     return ERR;
 }
 
@@ -79,8 +72,8 @@ void ui_start() {
     printf("\033[2J\033[H");
     completion_set();
     using_history();
-    char* hello = {
-        "\033[1;38;5;183m"
+
+    printf("\033[1;38;5;183m"
         "                                               ╭─────────────────────────────────────────────────────╮\n"
         "   █     █      ███  ████   ███  █   █         │llorch v0.1                                          │\n"
         "   █░    █░    █ ░░█ █░░░█ █ ░░░ █░  █░        │Type /load <path/name> to load server with this model│\n"
@@ -90,8 +83,7 @@ void ui_start() {
         "    ░░░░░ ░░░░░  ░░░ ░░░  ░  ░░░  ░░  ░░       ├─ /open <name>     to open chat                      │\n"
         "     ░░░░░ ░░░░░  ░░░  ░   ░  ░░░  ░   ░       │To get more info type /help                          │\n"
         "                                               ╰─────────────────────────────────────────────────────╯"
-    };
-    printf("%s" COLOR_RESET, hello);
+        COLOR_RESET "\n");
 
     while (1) {
         printf("\n");
@@ -113,7 +105,9 @@ void ui_start() {
                 free(line);
                 break;
             }
-        } else if (line[0]) hchat(line);
+        } else if (line[0]) {
+            hchat(line);
+        }
 
         free(line);
     }

@@ -7,7 +7,6 @@
 #include <dirent.h>
 #include <readline/readline.h>
 #include <readline/history.h>
-#include "commands.h"
 #include "cli.h"
 
 extern const struct cmd cmds[];

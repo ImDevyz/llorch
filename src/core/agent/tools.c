@@ -1,7 +1,8 @@
 #include "tools.h"
 #include <json-c/json.h>
-#include "commands.h"
-#include "config.h"
+#include "../utils.h"
+#include "../config.h"
+#include "sandbox.h"
 #include <stdbool.h>
 #include <string.h>
 #include <stdio.h>
@@ -11,7 +12,7 @@
 extern cfg config;
 uint64_t mode = MODE_VIEW;
 
-static const struct tool_def TOOLS[] = {
+static const struct tool_t TOOLS[] = {
     {
         .name = "read_file",
         .description = "Read a text file from the local filesystem. Returns numbered lines.",
@@ -130,6 +131,8 @@ char* do_read_file(json_object* args) {
     } else {
         return strdup("[ERR]: Missing path");
     }
+
+    if (!sb_check(path, PERM_VIEW)) return strdup("[ERR]: Access denied: Path beyond the sandbox");
 
     struct stat st;
     if (stat(path, &st) == 0 && st.st_size > config.tool_read_max) {

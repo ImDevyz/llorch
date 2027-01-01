@@ -1,11 +1,12 @@
 #include "config.h"
-#include "commands.h"
+#include "utils.h"
 #include "json-c/json.h"
 #include <string.h>
 #include <stdio.h>
 #include <sys/stat.h>
 
 cfg config = {
+    .cfgdir = "~/.config/llorch",
     .models_dir = "~/.local/share/llorch/Models",
     .chats_dir = "~/.local/share/llorch/Chats",
     .server_url = "",

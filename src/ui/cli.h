@@ -1,5 +1,5 @@
 #pragma once
-#include "ui.h"
+#include "../core/utils.h"
 
 #define COLOR_USER    "\033[1;36m"
 #define COLOR_MODEL   "\033[1;37m"
@@ -11,9 +11,13 @@
 
 struct cmd {
     const char *name;
-    sc (*handler)(char *, char *);
+    sc (*handler)(char *args);
+    const char *help;
     const char *dir;
     const char *ext;
 };
 
+extern const struct cmd cmds[];
+
+void ui_start();
 void print_box();
