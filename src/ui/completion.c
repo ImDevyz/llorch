@@ -70,13 +70,12 @@ static void kbd_off(void) {
 }
 
 void completion_set() {
+    rl_catch_signals = 0;
     rl_initialize();
 
     rl_completion_entry_function   = llgen;
     rl_basic_word_break_characters = " \t\n";
 
-    printf("\x1b[>1u");
-    fflush(stdout);
     atexit(kbd_off);
     rl_bind_keyseq("\\e[13;2u", rl_nl);
     rl_bind_keyseq("\\e\r",     rl_nl);

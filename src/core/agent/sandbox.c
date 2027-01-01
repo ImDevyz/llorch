@@ -1,14 +1,18 @@
 #include "sandbox.h"
 #include "../utils.h"
+#include "../config.h"
 #include "ui.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <unistd.h>
 
+extern cfg config;
+extern char* ChatName;
+
 static sb_rule_t *rules = NULL;
 static int nrules = 0, rcap = 0;
-static char workdir[4096];
+char workdir[4096];
 
 static void add_rule(const char *path, tool_perm perms, bool allow) {
     if (nrules >= rcap) {
@@ -21,29 +25,8 @@ static void add_rule(const char *path, tool_perm perms, bool allow) {
     nrules++;
 }
 
-void sb_init(const char *wd) {
-    // Сохраняем workdir
-    snprintf(workdir, sizeof(workdir), "%s", wd);
-    
-    // Дефолт: ~/.cache/llorch → полный доступ
-    char cache[4096];
-    if (resolve("~/.cache/llorch", cache, sizeof(cache)) == 0) {
-        add_rule(cache, PERM_VIEW | PERM_INTERACT, true);
-    }
-    
-    // Дефолт: workdir → только view
-    add_rule(workdir, PERM_VIEW, true);
-    
-    // Дефолт deny: чувствительные файлы
-    char ssh[4096], gitconfig[4096];
-    if (resolve("~/.ssh", ssh, sizeof(ssh)) == 0)
-        add_rule(ssh, PERM_VIEW | PERM_INTERACT, false);
-     if (resolve("~/.gitconfig", gitconfig, sizeof(gitconfig)) == 0)
-        add_rule(gitconfig, PERM_VIEW | PERM_INTERACT, false);
-}
-
 bool sb_check(const char *path, tool_perm need) {
-    if (!path || !*path) return false; // На всякий случай
+    if (!path || !*path) return false;
 
     size_t plen = strlen(path);
     int best = -1;
@@ -54,10 +37,8 @@ bool sb_check(const char *path, tool_perm need) {
         if (rl > plen) continue;
         if (strncmp(path, rules[i].path, rl) != 0) continue;
         
-        // Граница пути: если путь длиннее правила, следующий символ должен быть '/'
         if (rl < plen && path[rl] != '/') continue;
         
-        // LPM: самое глубокое совпадение, при равной длине — последнее
         if (rl >= bestlen) {
             bestlen = rl;
             best = i;
@@ -75,7 +56,6 @@ sc sandbox(char *args) {
         return ERR;
     }
 
-    // Парсим action (allow/block)
     char *action = args;
     char *space = strchr(args, ' ');
     if (!space) {
@@ -84,7 +64,6 @@ sc sandbox(char *args) {
     }
     *space++ = '\0';
 
-    // Парсим perm type (view/interact/all)
     char *type = space;
     space = strchr(space, ' ');
     if (!space) {
@@ -93,10 +72,8 @@ sc sandbox(char *args) {
     }
     *space++ = '\0';
 
-    // Путь — остаток строки
     char *path = space;
 
-    // Определяем allow/deny
     bool allow;
     if (!strcmp(action, "allow")) {
         allow = true;
@@ -107,7 +84,6 @@ sc sandbox(char *args) {
         return ERR;
     }
 
-    // Определяем perms
     tool_perm perms;
     if (!strcmp(type, "view")) {
         perms = PERM_VIEW;
@@ -120,15 +96,108 @@ sc sandbox(char *args) {
         return ERR;
     }
 
-    // Разворачиваем ~
     char rpath[4096];
     if (resolve(path, rpath, sizeof(rpath)) != 0) {
         syserr("[ERR]: Cannot resolve path: %s\n", path);
         return ERR;
     }
 
-    // Добавляем правило
     add_rule(rpath, perms, allow);
+    save_rules();
     sysmsg("[MSG]: Sandbox rule added: %s %s %s\n", action, type, rpath);
     return OK;
+}
+
+void load_rules() {
+    for (int i = 0; i < nrules; i++) {
+        free(rules[i].path);
+    }
+    free(rules);
+    rules = NULL;
+    nrules = 0;
+    rcap = 0;
+
+    char conf_path[4096];
+    snprintf(conf_path, sizeof(conf_path), "%s/%s.json", config.cfgdir, ChatName);
+    
+    struct json_object *root = json_object_from_file(conf_path);
+    if (!root) {
+        for (int i = 0; i < config.sandbox_rules_count; i++) {
+            add_rule(config.sandbox_rules[i].path, config.sandbox_rules[i].perms, config.sandbox_rules[i].allow);
+        }
+        return;
+    }
+
+    struct json_object *jworkdir;
+    if (json_object_object_get_ex(root, "workdir", &jworkdir) && json_object_is_type(jworkdir, json_type_string)) {
+        snprintf(workdir, sizeof(workdir), "%s", json_object_get_string(jworkdir));
+        
+        add_rule(workdir, PERM_VIEW | PERM_INTERACT, true);
+    }
+
+    struct json_object *jrules;
+    if (json_object_object_get_ex(root, "rules", &jrules) && json_object_is_type(jrules, json_type_array)) {
+        int n = json_object_array_length(jrules);
+        for (int i = 0; i < n; i++) {
+            struct json_object *rule = json_object_array_get_idx(jrules, i);
+            struct json_object *jpath, *jperms, *jallow;
+            if (!json_object_object_get_ex(rule, "path", &jpath) ||
+                !json_object_object_get_ex(rule, "perms", &jperms) ||
+                !json_object_object_get_ex(rule, "allow", &jallow)) continue;
+
+            char resolved[4096];
+            if (resolve(json_object_get_string(jpath), resolved, sizeof(resolved)) != 0) {
+                continue;
+            }
+
+            const char *perms_str = json_object_get_string(jperms);
+            int perms = 0;
+            if (!strcmp(perms_str, "all")) {
+                perms = PERM_VIEW | PERM_INTERACT;
+            } else {
+                if (strstr(perms_str, "view"))     perms |= PERM_VIEW;
+                if (strstr(perms_str, "interact")) perms |= PERM_INTERACT;
+            }
+
+            add_rule(resolved, perms, json_object_get_boolean(jallow));
+        }
+    }
+
+    json_object_put(root);
+}
+
+void save_rules() {
+    if (!ChatName || !*ChatName) return;
+
+    char conf_path[4096];
+    snprintf(conf_path, sizeof(conf_path), "%s/%s.json", config.cfgdir, ChatName);
+
+    struct json_object *root = json_object_new_object();
+    
+    json_object_object_add(root, "workdir", json_object_new_string(workdir));
+    
+    struct json_object *rules_arr = json_object_new_array();
+    for (int i = 0; i < nrules; i++) {
+        struct json_object *rule = json_object_new_object();
+        
+        json_object_object_add(rule, "path", json_object_new_string(rules[i].path));
+        
+        const char *perms_str = "";
+        if (rules[i].perms == (PERM_VIEW | PERM_INTERACT)) {
+            perms_str = "all";
+        } else if (rules[i].perms & PERM_VIEW) {
+            perms_str = "view";
+        } else if (rules[i].perms & PERM_INTERACT) {
+            perms_str = "interact";
+        }
+        json_object_object_add(rule, "perms", json_object_new_string(perms_str));
+        
+        json_object_object_add(rule, "allow", json_object_new_boolean(rules[i].allow));
+        
+        json_object_array_add(rules_arr, rule);
+    }
+    json_object_object_add(root, "rules", rules_arr);
+
+    json_object_to_file_ext(conf_path, root, JSON_C_TO_STRING_PRETTY);
+    json_object_put(root);
 }

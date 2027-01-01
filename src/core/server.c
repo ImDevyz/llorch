@@ -50,6 +50,9 @@ struct Stream {
     char *ans;
     size_t alen;
     size_t acap;
+    char *rsng;
+    size_t rlen;
+    size_t rcap;
     int thinking;
     struct ToolCallAcc *calls;
     int ncalls;
@@ -113,8 +116,23 @@ static void stream_free(struct Stream *s) {
         free(s->calls[i].args);
     }
     free(s->calls);
+    free(s->rsng);
     memset(s, 0, sizeof(*s));
 }
+
+static void set_title(int used, double tps) {
+    int pct = config.n_ctx > 0 ? (used * 100) / config.n_ctx : 0;
+
+    if (tps > 0.0) {
+        printf("\033]0;llorch | %.1fk/%dk (%d%%) | %.1f t/s\007",
+               used / 1000.0, config.n_ctx / 1000, pct, tps);
+    } else {
+        printf("\033]0;llorch | %.1fk/%dk (%d%%)\007",
+               used / 1000.0, config.n_ctx / 1000, pct);
+    }
+    fflush(stdout);
+}
+
 
 static size_t cbstream(char *buf, size_t size, size_t count, void *stream) {
     if (gen_abort) return 0;
@@ -140,6 +158,7 @@ static size_t cbstream(char *buf, size_t size, size_t count, void *stream) {
         if (strncmp(ln, "data:", 5) == 0) {
             char *p = ln + 5;
             if (*p == ' ') p++;
+
             struct json_object *root = NULL, *choices, *delta, *field;
             if (strcmp(p, "[DONE]") != 0) root = json_tokener_parse(p);
             if (root) {
@@ -154,7 +173,20 @@ static size_t cbstream(char *buf, size_t size, size_t count, void *stream) {
                         if (!s->thinking) {
                             s->thinking = 1;
                         }
-                        print(v, true); 
+                        print(v, true);
+                        size_t n = strlen(v);
+                        if (s->rlen + n + 1 > s->rcap) {
+                            size_t newcap = s->rcap ? s->rcap : 1024;
+                            while (newcap < s->rlen + n + 1) newcap *= 2;
+                            char *newp = realloc(s->rsng, newcap);
+                            if (!newp) {
+                                json_object_put(root);
+                                return 0;
+                            }
+                            s->rsng = newp; s->rcap = newcap;
+                        }
+                        memcpy(s->rsng + s->rlen, v, n);
+                        s->rlen += n; s->rsng[s->rlen] = '\0';
                     }
                 }
 
@@ -190,6 +222,18 @@ static size_t cbstream(char *buf, size_t size, size_t count, void *stream) {
                             parse_tcall(s, tc);
                     }
                 }
+            }
+            struct json_object *timings = NULL;
+            if (json_object_object_get_ex(root, "timings", &timings) && json_object_is_type(timings, json_type_object)) {
+                struct json_object *jp = NULL, *jg = NULL, *jtps = NULL;
+                int prompt_n = 0, pred_n = 0;
+                double tps = 0.0;
+
+                if (json_object_object_get_ex(timings, "prompt_n", &jp)) prompt_n = json_object_get_int(jp);
+                if (json_object_object_get_ex(timings, "predicted_n", &jg)) pred_n = json_object_get_int(jg);
+                if (json_object_object_get_ex(timings, "predicted_per_second", &jtps)) tps = json_object_get_double(jtps);
+
+                set_title(prompt_n + pred_n, tps);
             }
             if (root) json_object_put(root);
         }
@@ -251,6 +295,7 @@ sc load_model(char* args) {
     pid_t pid = fork();
     if (pid < 0) return ERR;
     if (pid == 0) {
+        setpgid(0, 0);
         freopen("/tmp/llorch-server-out.log", "w", stdout);
         freopen("/tmp/llorch-server-err.log", "w", stderr);
 
@@ -316,6 +361,7 @@ static struct json_object *build_request(struct json_object *context) {
     json_object_object_add(root, "messages", context);
     json_object_object_add(root, "model", json_object_new_string(ModelName && *ModelName ? ModelName : "Model"));
     json_object_object_add(root, "stream", json_object_new_boolean(1));
+    json_object_object_add(root, "timings_per_token", json_object_new_boolean(1));
     static const char *effort[] = {NULL, "xhigh", "medium", "low"};
     json_object *kw = json_object_new_object();
     if (think_mode == 0) json_object_object_add(kw, "enable_thinking", json_object_new_boolean(0));
@@ -331,8 +377,8 @@ static struct json_object *build_request(struct json_object *context) {
 static struct json_object *assistant_with_calls(struct Stream *st) {
     json_object *m = json_object_new_object();
     json_object_object_add(m, "role", json_object_new_string("assistant"));
-    json_object_object_add(m, "content",
-        json_object_new_string(st->ans && st->alen > 0 ? st->ans : ""));
+    json_object_object_add(m, "content", json_object_new_string(st->ans && st->alen > 0 ? st->ans : ""));
+    if (st->rsng && st->rlen > 0) json_object_object_add(m, "reasoning_content", json_object_new_string(st->rsng));
     json_object *arr = json_object_new_array();
     for (int i = 0; i < st->ncalls; i++) {
         struct ToolCallAcc *c = &st->calls[i];
@@ -405,8 +451,7 @@ static CURLcode chat_perform(struct json_object *root, struct Stream *state) {
 }
 
 sc hchat(char *text) {
-    if (server_pid <= 0 && !config.server_url_explicit &&
-        strncmp(config.server_url, "http://127.0.0.1:", 17) == 0) {
+    if (server_pid <= 0 && !config.server_url_explicit && strncmp(config.server_url, "http://127.0.0.1:", 17) == 0) {
         sysmsg("[WRN]: Server isn't running. Use /load <ModelName>\n");
         return ERR;
     }
@@ -435,10 +480,45 @@ sc hchat(char *text) {
             syserr("[ERR]: Error while performing curl request to model: %s\n", curl_easy_strerror(res));
             code = ERR;
         } else if (gen_abort) {
-            sysmsg("\n[MSG]: Aborted\n");
-            code = ERR;
-        }
+            const char *prefix = (state.ans && state.alen > 0) ? state.ans : "";
+            const char *sep    = (state.ans && state.alen > 0) ? "\n\n" : "";
 
+            size_t len = strlen(prefix) + strlen(sep) + 64;
+            char *buf = malloc(len);
+            if (buf) {
+                snprintf(buf, len, "%s%s[WRN]: Answer aborted by user", prefix, sep);
+
+                if (had_calls) {
+                    json_object *m = assistant_with_calls(&state);
+                    json_object_object_add(m, "content", json_object_new_string(buf));
+                    chat_append_msg(m);
+
+                    for (int i = 0; i < state.ncalls; i++) {
+                        json_object *tm = json_object_new_object();
+                        json_object_object_add(tm, "role", json_object_new_string("tool"));
+                        json_object_object_add(tm, "tool_call_id", json_object_new_string(state.calls[i].id ? state.calls[i].id : ""));
+                        json_object_object_add(tm, "content", json_object_new_string("[WRN]: Answer aborted by user"));
+                        chat_append_msg(tm);
+                    }
+                } else {
+                    json_object *m = json_object_new_object();
+                    json_object_object_add(m, "role", json_object_new_string("assistant"));
+                    json_object_object_add(m, "content", json_object_new_string(buf));
+                    if (state.rsng && state.rlen > 0) {
+                        json_object_object_add(m, "reasoning_content", json_object_new_string(state.rsng));
+                    }
+                    chat_append_msg(m);
+                }
+                free(buf);
+            }
+
+            print_flush();
+            sysmsg("\n[WRN]: Answer aborted by user\n");
+            stream_free(&state);
+            code = ERR;
+            json_object_put(root);
+            return ERR;
+        }
         if (code == OK) {
             if (had_calls) {
                 chat_append_msg(assistant_with_calls(&state));
@@ -477,8 +557,15 @@ sc hchat(char *text) {
                     free(result);
                     chat_append_msg(tmsg);
                 }
-            } else if (state.ans && state.alen > 0) {
-                chat_append("assistant", state.ans);
+            } else if ((state.ans && state.alen > 0) || (state.rsng && state.rlen > 0)) {
+                json_object *m = json_object_new_object();
+                json_object_object_add(m, "role", json_object_new_string("assistant"));
+                json_object_object_add(m, "content",
+                    json_object_new_string(state.ans && state.alen > 0 ? state.ans : ""));
+                if (state.rsng && state.rlen > 0) {
+                    json_object_object_add(m, "reasoning_content", json_object_new_string(state.rsng));
+                }
+                chat_append_msg(m);
             }
         }
 
@@ -512,14 +599,16 @@ void chat_append(const char *role, const char *content) {
     chat_append_msg(msg);
 }
 
-static int msg_tokens(struct json_object *msg) {
+static int msg_tokens(struct json_object *msg, bool include_rsng) {
     int t = 4;
     struct json_object *jc = NULL;
-    if (json_object_object_get_ex(msg, "content", &jc) && json_object_is_type(jc, json_type_string))
-        t += (int)strlen(json_object_get_string(jc)) / 3;
+    if (json_object_object_get_ex(msg, "content", &jc) && json_object_is_type(jc, json_type_string)) t += (int)strlen(json_object_get_string(jc)) / 3;
+    if (include_rsng) {
+        struct json_object *jr = NULL;
+        if (json_object_object_get_ex(msg, "reasoning_content", &jr) && json_object_is_type(jr, json_type_string)) t += (int)strlen(json_object_get_string(jr)) / 3;
+    }
     struct json_object *jt = NULL;
-    if (json_object_object_get_ex(msg, "tool_calls", &jt))
-        t += (int)strlen(json_object_to_json_string(jt)) / 3;
+    if (json_object_object_get_ex(msg, "tool_calls", &jt)) t += (int)strlen(json_object_to_json_string(jt)) / 3;
     return t;
 }
 
@@ -548,28 +637,30 @@ struct json_object *cut_context(void) {
     int start = n;
     int used = 0;
     int j = n - 1;
+    bool after_last_user = true;
     while (j >= i) {
         const char *role = msg_role(json_object_array_get_idx(messages, j));
         int gstart = j;
-        int tokens = msg_tokens(json_object_array_get_idx(messages, j));
+        int tokens = msg_tokens(json_object_array_get_idx(messages, j), after_last_user);
 
         if (role && !strcmp(role, "tool")) {
             int k = j - 1;
             while (k >= i) {
                 const char *r2 = msg_role(json_object_array_get_idx(messages, k));
                 if (r2 && !strcmp(r2, "tool")) {
-                    tokens += msg_tokens(json_object_array_get_idx(messages, k));
+                    tokens += msg_tokens(json_object_array_get_idx(messages, k), after_last_user);
                     k--;
                 } else break;
             }
             if (k < i) break;
-            tokens += msg_tokens(json_object_array_get_idx(messages, k));
+            tokens += msg_tokens(json_object_array_get_idx(messages, k), after_last_user);
             gstart = k;
         }
 
         if (used + tokens > budget) break;
         used += tokens;
         start = gstart;
+        if (role && !strcmp(role, "user")) after_last_user = false;
         j = gstart - 1;
     }
 

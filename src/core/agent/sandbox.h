@@ -3,9 +3,10 @@
 #include "tools.h"
 #include "../utils.h"
 
-void sb_init(const char *workdir);
 sc sandbox(char* args);
 bool sb_check(const char *abs_path, tool_perm need);
+void save_rules();
+void load_rules();
 
 typedef struct {
     char     *path;

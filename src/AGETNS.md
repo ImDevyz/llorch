@@ -8,11 +8,8 @@
 - `make` → `build/llorch` (clang, -Wall -Wextra -g -std=c17 -D_XOPEN_SOURCE=700)
 - `.d`-шники генерятся `-MMD -MP`, подхватываются через `-include`
 - mdflow подключается с `-DMD4C_STREAMING`
-- Makefile нужно обновить под новую структуру: `src/core/**/*.c`, `src/ui/*.c`, `src/ui/mdflow/*.c`
 
 ## Структура проекта
-
-
 src/
 ├── main.c                    — точка входа: curl_global_init → cfgload → ui_start → cleanup
 ├── ui.h                      — публичный API UI-слоя: sc (OK/ERR/QUIT), print/sysmsg/syserr
@@ -27,10 +24,10 @@ src/
 │       ├── tools.c/h         — реестр инструментов, tools_schema, tool_execute, tool_perm
 │       └── sandbox.c/h       — песочница: sb_init, sandbox, sb_check (LPM)
 └── ui/
-├── cli.c/h               — readline цикл, парсинг /команд, таблица cmds ref:[]
-├── completion.c/h        — автодополнение для readline
-├── render.c              — рендер вывода через mdflow
-└── mdflow/               — сторонняя библиотека рендера Markdown (НЕ ТРОГАТЬ)
+    ├── cli.c/h               — readline цикл, парсинг /команд, таблица cmds ref:[]
+    ├── completion.c/h        — автодополнение для readline
+    ├── render.c              — рендер вывода через mdflow
+    └── mdflow/               — сторонняя библиотека рендера Markdown (НЕ ТРОГАТЬ)
 
 
 ## Архитектура: путь сообщения
@@ -64,9 +61,4 @@ src/
 
 ## Известные проблемы (на момент записи)
 - [SERVER] Ctrl-C не работает ВООБЩЕ. Сироты llama-server при выходе.
-- [CONFIG] cfgload() не идемпотентен: утечка server_flags/tool_deny при повторе
-- [SANDBOX] sandbox() ещё не реализована
-- [SANDBOX] sb_check() не интегрирована в do_read_file()
-- [UI] core-файлы всё ещё включают ui.h — нужно решить, как убрать зависимость
-- [DEAD] ToolName удалён из main.c, но проверить все использования
 - [TOOLS] tool_execute: 25 строк ручного realloc ради сообщения об ошибке

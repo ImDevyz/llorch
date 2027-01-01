@@ -1,6 +1,6 @@
 #pragma once
 #include <stdbool.h>
-#include "sandbox.h"
+#include "agent/sandbox.h"
 
 typedef struct {
     char cfgdir[4096];
@@ -24,8 +24,9 @@ typedef struct {
     char** tool_deny;
     int   deny_count;
 
-    int default_rules_count;
-    sb_rules_t default_rules;
+    // Sandbox defaults (копируются при создании чата)
+    int        sandbox_rules_count;
+    sb_rule_t *sandbox_rules;
 } cfg;
 
 bool cfgload(void);

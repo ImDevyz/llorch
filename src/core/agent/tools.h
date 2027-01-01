@@ -35,3 +35,4 @@ char *tool_execute(const char *name, const char *raw_args);
 struct json_object* tools_schema();
 
 char* do_read_file(json_object* args);
+char* do_list_dir(json_object* args);

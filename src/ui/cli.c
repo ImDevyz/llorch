@@ -91,7 +91,11 @@ void ui_start() {
         char prompt[256];
         snprintf(prompt, sizeof(prompt), "\n\001%s\002[%s] You:\n\001%s\002> ", COLOR_USER, ChatName, COLOR_RESET);
 
+        printf("\x1b[>1u");
+        fflush(stdout);
         char *line = readline(prompt);
+        printf("\x1b[<1u");
+        fflush(stdout);
         if (!line) {
             printf("\nBye!\n\n");
             break;

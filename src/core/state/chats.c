@@ -3,6 +3,7 @@
 #include "../server.h"
 #include "../config.h"
 #include "../utils.h"
+#include "../agent/sandbox.h"
 #include "ui.h"
 #include <stdio.h>
 #include <unistd.h>
@@ -12,37 +13,91 @@
 
 extern char *ChatName;
 extern cfg config;
+extern char workdir[4096];
 
 sc mkchat(char* args) {
     if (!args || !*args) {
-        sysmsg("[WRN]: Usage: /mkchat <name>\n");
+        sysmsg("[WRN]: Usage: /mkchat <name> [workdir]\n");
         return ERR;
     }
 
-    char *name = args;
-    char *space = strchr(args, ' ');
-    if (space) *space = '\0';
+    char* name = args;
+    char* path = strchr(args, ' ');
+    char workdir[4096];
 
-    char file_path[4096];
-    snprintf(file_path, sizeof(file_path), "%s/%s.jsonl", config.chats_dir, name);
+    if (path) {
+        *path++ = '\0';
+        if (resolve(path, workdir, sizeof(workdir)) != 0) {
+            syserr("[ERR]: Cannot resolve path: %s\n", path);
+            return ERR;
+        }
+    } else if (!getcwd(workdir, sizeof(workdir))) {
+        syserr("[ERR]: Cannot get current directory: %s\n", strerror(errno));
+        return ERR;
+    }
 
-    FILE* file = fopen(file_path, "wx");
-    if (file) {
+    char chat_path[4096];
+    char conf_path[4096];
+    snprintf(chat_path, sizeof(chat_path), "%s/%s.jsonl", config.chats_dir, name);
+    snprintf(conf_path, sizeof(conf_path), "%s/%s.json", config.cfgdir, name);
+
+    FILE* chat = fopen(chat_path, "wx");
+    if (chat) {
         if (config.default_sysprompt && *config.default_sysprompt) {
             json_object *jstr = json_object_new_string(config.default_sysprompt);
-            fprintf(file, "{\"role\":\"system\",\"content\":%s}\n", json_object_to_json_string(jstr));
+            fprintf(chat, "{\"role\":\"system\",\"content\":%s}\n", json_object_to_json_string(jstr));
             json_object_put(jstr);
         }
-        fclose(file);
-        sysmsg("[MSG]: Successfully created. Use /open to start chatting in it\n");
-        return OK;
+        fclose(chat);
+        sysmsg("[MSG]: Chat created\n");
     } else if (errno == EEXIST) {
         sysmsg("[WRN]: Chat with the same name already exist\n");
-        return OK;
     } else {
-        syserr("[ERR]: Cannot create %s: %s\n", file_path, strerror(errno));
+        syserr("[ERR]: Cannot create %s: %s\n", chat_path, strerror(errno));
         return ERR;
     }
+
+    FILE* conf = fopen(conf_path, "wx");
+    if (conf) {
+        struct json_object *root = json_object_new_object();
+        
+        json_object_object_add(root, "workdir", json_object_new_string(workdir));
+        
+        struct json_object *rules_arr = json_object_new_array();
+        for (int i = 0; i < config.sandbox_rules_count; i++) {
+            struct json_object *rule = json_object_new_object();
+            
+            json_object_object_add(rule, "path", json_object_new_string(config.sandbox_rules[i].path));
+            
+            const char *perms_str = "";
+            if (config.sandbox_rules[i].perms == (PERM_VIEW | PERM_INTERACT)) {
+                perms_str = "all";
+            } else if (config.sandbox_rules[i].perms & PERM_VIEW) {
+                perms_str = "view";
+            } else if (config.sandbox_rules[i].perms & PERM_INTERACT) {
+                perms_str = "interact";
+            }
+            json_object_object_add(rule, "perms", json_object_new_string(perms_str));
+            
+            json_object_object_add(rule, "allow", json_object_new_boolean(config.sandbox_rules[i].allow));
+            
+            json_object_array_add(rules_arr, rule);
+        }
+        json_object_object_add(root, "rules", rules_arr);
+        
+        fprintf(conf, "%s\n", json_object_to_json_string_ext(root, JSON_C_TO_STRING_PRETTY));
+        json_object_put(root);
+        fclose(conf);
+        sysmsg("[MSG]: Config is set up\n");
+    } else if (errno == EEXIST) {
+        sysmsg("[WRN]: Chat with the same name already exist\n");
+    } else {
+        syserr("[ERR]: Cannot create %s: %s\n", conf_path, strerror(errno));
+        return ERR;
+    }
+    
+    sysmsg("[MSG]: Successfully. Use /open to start chatting in it\n");
+    return OK;
 }
 
 sc rmchat(char* args) {
@@ -55,19 +110,33 @@ sc rmchat(char* args) {
     char *space = strchr(args, ' ');
     if (space) *space = '\0';
 
-    char file_path[4096];
-    snprintf(file_path, sizeof(file_path), "%s/%s.jsonl", config.chats_dir, name);
+    char chat_path[4096];
+    snprintf(chat_path, sizeof(chat_path), "%s/%s.jsonl", config.chats_dir, name);
 
-    if (remove(file_path) == 0) {
-        sysmsg("[MSG]: Successfully removed\n");
-        return OK;
+    if (remove(chat_path) == 0) {
+        sysmsg("[MSG]: Chat removed\n");
     } else if (errno == ENOENT && strcmp(name, "NewChat") != 0) {
         syserr("[ERR]: Chat with this name is not exist\n");
         return ERR;
     } else {
-        syserr("[ERR]: Cannot remove %s: %s\n", file_path, strerror(errno));
+        syserr("[ERR]: Cannot remove %s: %s\n", chat_path, strerror(errno));
         return ERR;
     }
+
+    char conf_path[4096];
+    snprintf(conf_path, sizeof(conf_path), "%s/%s.json", config.cfgdir, name);
+
+    if (remove(conf_path) == 0) {
+        sysmsg("[MSG]: Chat config removed\n");
+    } else if (errno == ENOENT && strcmp(name, "NewChat") != 0) {
+        syserr("[ERR]: Config with this name is not exist\n");
+        return ERR;
+    } else {
+        syserr("[ERR]: Cannot remove %s: %s\n", conf_path, strerror(errno));
+        return ERR;
+    }
+    sysmsg("[MSG]: Successfully");
+    return OK;
 }
 
 sc renchat(char* args) {
@@ -87,6 +156,10 @@ sc renchat(char* args) {
     char old_file[4096], new_file[4096];
     snprintf(old_file, sizeof(old_file), "%s/%s.jsonl", config.chats_dir, OldName);
     snprintf(new_file, sizeof(new_file), "%s/%s.jsonl", config.chats_dir, NewName);
+    if (access(new_file, F_OK) == 0) {
+        syserr("[ERR]: Chat with this name already exist\n");
+        return ERR;
+    }
 
     FILE* chat = fopen(old_file, "r");
     if (!chat && errno == ENOENT) {
@@ -103,12 +176,46 @@ sc renchat(char* args) {
             free(ChatName);
             ChatName = strdup(NewName);
         }
-        sysmsg("[MSG]: Successfully\n");
-        return OK;
+        sysmsg("[MSG]: Chat successfully renamed\n");
     } else {
         syserr("[ERR]: Cannot rename %s: %s\n", old_file, strerror(errno));
         return ERR;
     }
+
+    snprintf(old_file, sizeof(old_file), "%s/%s.json", config.cfgdir, OldName);
+    snprintf(new_file, sizeof(new_file), "%s/%s.json", config.cfgdir, NewName);
+    if (access(new_file, F_OK) == 0) {
+        snprintf(old_file, sizeof(old_file), "%s/%s.jsonl", config.chats_dir, OldName);
+        snprintf(new_file, sizeof(new_file), "%s/%s.jsonl", config.chats_dir, NewName);
+        syserr("[ERR]: Chat config file with this name already exist\n");
+        if (rename(new_file, old_file) == 0) {
+            if (ChatName && !strcmp(ChatName, NewName)) {
+                free(ChatName);
+                ChatName = strdup(OldName);
+            }
+        } else {
+            syserr("[ERR]: Failed to rename chat back. Please, do it manually\n");
+        }
+        return ERR;
+    }
+
+    FILE* conf = fopen(old_file, "r");
+    if (!conf && errno == ENOENT) {
+        syserr("[ERR]: Chat with this name is not exist\n");
+        return ERR;
+    } else if (!conf) {
+        syserr("[ERR]: Cannot rename %s: %s\n", old_file, strerror(errno));
+        return ERR;
+    }
+    fclose(conf);
+
+    if (rename(old_file, new_file) == 0) {
+        sysmsg("[MSG]: Chat config successfully renamed\n");
+    } else {
+        syserr("[ERR]: Cannot rename %s: %s\n", old_file, strerror(errno));
+        return ERR;
+    }
+    return OK;
 }
 
 sc chopen(char* args) {
@@ -130,6 +237,7 @@ sc chopen(char* args) {
             fclose(chat);
             remove(file_path);
         }
+        mkchat(name);
         chat = fopen(file_path, "w+");
         if (!chat) {
             syserr("[ERR]: Cannot configure anonymous chat %s: %s\n", file_path, strerror(errno));
@@ -159,6 +267,8 @@ sc chopen(char* args) {
 
     free(ChatName);
     ChatName = strdup(name);
+    load_rules();
+    if (workdir) chdir(workdir);
     print_chat();
     return OK;
 }

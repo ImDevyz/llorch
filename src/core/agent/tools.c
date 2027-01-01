@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <dirent.h>
+#include <unistd.h>
 
 extern cfg config;
 uint64_t mode = MODE_VIEW;
@@ -15,13 +17,25 @@ uint64_t mode = MODE_VIEW;
 static const struct tool_t TOOLS[] = {
     {
         .name = "read_file",
-        .description = "Read a text file from the local filesystem. Returns numbered lines.",
+        .description = "Read a text file from the local filesystem. Returns numbered lines",
         .perm = PERM_VIEW,
         .fn = do_read_file,
         .params = {
-            { "path",       "string",  "File path. ~ is expanded.", true },
+            { "path", "string",  "File path. ~ is expanded", true },
             { "start_line", "integer", "First line (1-based, default 1)", false },
-            { "end_line",   "integer", "Last line (0 = EOF)", false },
+            { "end_line", "integer", "Last line (0 = EOF)", false },
+            { NULL, NULL, NULL, false }
+        }
+    },
+    {
+        .name = "list_dir",
+        .description = "List directory contents. Returns [DIR] and [FILE] entries",
+        .perm = PERM_VIEW,
+        .fn = do_list_dir,
+        .params = {
+            { "path", "string", "Directory path. ~ expanded", true },
+            { "depth", "integer", "Max recursion depth (0 = current only, 2 by default)", false },
+            { "show_hidden", "boolean", "Show hidden files (starting with .)", false },
             { NULL, NULL, NULL, false }
         }
     },
@@ -205,3 +219,127 @@ char* do_read_file(json_object* args) {
     fclose(f);
     return res ? res : strdup("");
 }
+
+
+char* do_list_dir(json_object* args) {
+    if (!args) return strdup("[ERR]: Empty arguments");
+    
+    char path[4096];
+    struct json_object *tmp;
+    if (json_object_object_get_ex(args, "path", &tmp) && json_object_is_type(tmp, json_type_string)) {
+        if (resolve(json_object_get_string(tmp), path, sizeof(path)) != 0) {
+            return strdup("[ERR]: Cannot resolve path");
+        }
+    } else {
+        if (!getcwd(path, sizeof(path))) {
+            return strdup("[ERR]: Cannot get current directory");
+        }
+    }
+    
+    int depth = 0;
+    if (json_object_object_get_ex(args, "depth", &tmp) && json_object_is_type(tmp, json_type_int)) {
+        depth = json_object_get_int(tmp);
+        if (depth < 0) depth = 0;
+    }
+    
+    bool show_hidden = false;
+    if (json_object_object_get_ex(args, "show_hidden", &tmp) && json_object_is_type(tmp, json_type_boolean)) {
+        show_hidden = json_object_get_boolean(tmp);
+    }
+    
+    if (!sb_check(path, PERM_VIEW)) {
+        return strdup("[ERR]: Access denied by sandbox");
+    }
+    
+    DIR *dir = opendir(path);
+    if (!dir) {
+        return strdup("[ERR]: Cannot open directory");
+    }
+    
+    char *result = NULL;
+    size_t result_len = 0, result_cap = 0;
+    
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        const char *name = entry->d_name;
+        
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (!show_hidden && name[0] == '.') continue;
+        
+        char full_path[4096];
+        snprintf(full_path, sizeof(full_path), "%s/%s", path, name);
+        
+        struct stat st;
+        if (stat(full_path, &st) != 0) continue;
+        
+        char line[4200];
+        if (S_ISDIR(st.st_mode)) {
+            snprintf(line, sizeof(line), "[DIR]  %s/", name);
+        } else {
+            snprintf(line, sizeof(line), "[FILE] %s", name);
+        }
+        
+        {
+            size_t line_len = strlen(line);
+            size_t need_nl = (result_len > 0) ? 1 : 0; // Добавляем '\n', если это не первая запись
+            if (result_len + need_nl + line_len + 1 > result_cap) {
+                size_t new_cap = result_cap ? result_cap * 2 : 4096;
+                while (new_cap < result_len + need_nl + line_len + 1) {
+                    new_cap *= 2;
+                }
+                char *new_buf = realloc(result, new_cap);
+                if (!new_buf) {
+                    free(result);
+                    closedir(dir);
+                    return strdup("[ERR]: Out of memory");
+                }
+                result = new_buf;
+                result_cap = new_cap;
+            }
+            if (need_nl) result[result_len++] = '\n';
+            memcpy(result + result_len, line, line_len + 1);
+            result_len += line_len;
+        }
+        
+        if (S_ISDIR(st.st_mode) && depth > 0) {
+            json_object *sub_args = json_object_new_object();
+            json_object_object_add(sub_args, "path", json_object_new_string(full_path));
+            json_object_object_add(sub_args, "depth", json_object_new_int(depth - 1));
+            json_object_object_add(sub_args, "show_hidden", json_object_new_boolean(show_hidden));
+            
+            char *sub_result = do_list_dir(sub_args);
+            json_object_put(sub_args);
+            
+            if (sub_result) {
+                size_t sub_len = strlen(sub_result);
+                if (sub_len > 0) {
+                    size_t need_nl = (result_len > 0) ? 1 : 0;
+                    if (result_len + need_nl + sub_len + 1 > result_cap) {
+                        size_t new_cap = result_cap ? result_cap * 2 : 4096;
+                        while (new_cap < result_len + need_nl + sub_len + 1) {
+                            new_cap *= 2;
+                        }
+                        char *new_buf = realloc(result, new_cap);
+                        if (!new_buf) {
+                            free(sub_result);
+                            free(result);
+                            closedir(dir);
+                            return strdup("[ERR]: Out of memory");
+                        }
+                        result = new_buf;
+                        result_cap = new_cap;
+                    }
+                    if (need_nl) result[result_len++] = '\n';
+                    memcpy(result + result_len, sub_result, sub_len + 1);
+                    result_len += sub_len;
+                }
+                free(sub_result);
+            }
+        }
+    }
+    
+    closedir(dir);
+    
+    return result ? result : strdup("");
+}
+

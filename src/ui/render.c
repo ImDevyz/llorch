@@ -53,6 +53,7 @@ void print_chat() {
     int count = json_object_array_length(messages);
     printf("\033[2J\033[H");
     sysmsg("Chat with %s on %s\n", ModelName, ChatName);
+    bool in_assistant_turn = true;
     for (int i = 0; i < count; i++) {
         json_object *item = json_object_array_get_idx(messages, i);
 
@@ -64,12 +65,26 @@ void print_chat() {
         const char *content = json_object_get_string(jcontent);
         if (!role || !content) continue;
 
-        if (strcmp(role, "user") == 0) {
+        if (strcmp(role, "system") == 0) {
+            continue;
+        } else if (strcmp(role, "user") == 0) {
+            in_assistant_turn = false;
             print_box();
             printf(COLOR_USER "\n[%s] You:\n" COLOR_RESET, ChatName);
         } else if (strcmp(role, "assistant") == 0) {
-            print_box();
-            printf(COLOR_MODEL "\n[%s] %s:\n" COLOR_RESET, ChatName, ModelName);
+            if (!in_assistant_turn) {
+                print_box();
+                printf(COLOR_MODEL "\n[%s] %s:\n" COLOR_RESET, ChatName, ModelName);
+                in_assistant_turn = true;
+            }
+            json_object *jrsng = NULL;
+            if (json_object_object_get_ex(item, "reasoning_content", &jrsng) &&
+                json_object_is_type(jrsng, json_type_string)) {
+                const char *rsng = json_object_get_string(jrsng);
+                if (rsng && *rsng) {
+                    printf(COLOR_THINK "%s\n\n" COLOR_RESET, rsng);
+                }
+            }
         } else if (strcmp(role, "tool") == 0) {
             json_object *jmeta = NULL;
             json_object_object_get_ex(item, "meta", &jmeta);
